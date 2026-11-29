@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "expressir"
-version = "2.4.69"
+version = "2.5.1"
 description = "Python runtime for Expressir: schema parse, remark attach, format, check, and the Part 21 population through the expressir-rs C ABI"
 readme = "README.md"
 license = { text = "MIT" }
