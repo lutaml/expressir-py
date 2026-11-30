@@ -54,6 +54,7 @@ __all__ = [
     "parse_population_recovering",
     "parse_schema",
     "validate_population",
+    "xref",
 ]
 
 
@@ -64,6 +65,14 @@ def flatten_schema(repository_wire: dict | str, root_id: str, longform_name: str
     """
     wire_json = repository_wire if isinstance(repository_wire, str) else json.dumps(repository_wire)
     return call(load().expr_flatten_schema, wire_json, root_id, longform_name)
+
+
+def xref(schema_source: str, population_source: str) -> str:
+    """Renders the eengine-style cross-reference report (--xref parity).
+
+    The report text over an EXPRESS schema and a Part 21 population.
+    """
+    return call(load().expr_xref, schema_source, population_source)
 
 
 def parse_population_recovering(source: str) -> dict:
