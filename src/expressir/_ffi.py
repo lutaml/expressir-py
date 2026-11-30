@@ -86,6 +86,7 @@ def load() -> ctypes.CDLL:
         ("expr_concat_schema", 2),
         ("expr_flatten_schema", 3),
         ("expr_parse_population_recovering", 1),
+        ("expr_xref", 2),
     ):
         fn = getattr(lib, name)
         fn.argtypes = [c_char_p] * arity

@@ -123,3 +123,22 @@ def test_parse_population_recovering_envelope():
     assert bad["ok"] is False
     assert bad["error"]["offset"] >= 0
     assert bad["consumed_upto"] == bad["error"]["offset"]
+
+
+def test_xref_renders_the_report():
+    schema = (
+        "SCHEMA xg;\n"
+        "ENTITY base;\n  id : STRING;\nEND_ENTITY;\n"
+        "ENTITY product\n  SUBTYPE OF (base);\n  note : STRING;\nEND_ENTITY;\n"
+        "ENTITY holder;\n  part : product;\nEND_ENTITY;\n"
+        "END_SCHEMA;\n"
+    )
+    population = (
+        "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('XG'));\nENDSEC;\n"
+        "DATA;\n#1=BASE('b1');\n#2=PRODUCT('p1','n');\n#3=HOLDER(#2);\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+    report = expressir.xref(schema, population)
+    assert report.startswith("/* Schemata: XG */")
+    assert "BASE.id: 'b1'" in report
+    assert "refs: #3<HOLDER>" in report
