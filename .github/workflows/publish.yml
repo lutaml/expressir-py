@@ -17,11 +17,14 @@ permissions:
 
 jobs:
   build:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-15]
+    # ONE build: the wheel is tagged py3-none-any and carries ONE vendored
+    # cdylib, so two OS builds produce the same file name — and the
+    # publish job's merge-multiple download then writes the second over
+    # the first. That is how 2.5.7 reached PyPI as a hybrid (the ubuntu
+    # zip's directory, the macOS wheel's bytes over the member data):
+    # uninstallable. Platform-tagged wheels are the real fix (issue);
+    # until then the published artifact is the Linux build, as 2.5.2 was.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +39,7 @@ jobs:
       - name: Vendor the cdylib into the package
         run: |
           mkdir -p src/expressir/lib
-          cp expressir-rs/target/release/libexpressir${{ matrix.os == 'macos-15' && '.dylib' || '.so' }} src/expressir/lib/
+          cp expressir-rs/target/release/libexpressir.so src/expressir/lib/
       - name: Stamp the requested version
         run: |
           python3 - <<'PY'
@@ -50,9 +53,23 @@ jobs:
           PY
       - name: Build the wheel
         run: python3 -m pip install build && python3 -m build --wheel
+      # Every member must inflate: the 2.5.7 wheel reached PyPI with a
+      # cdylib whose deflate stream was overwritten (see the build job).
+      - name: Verify the wheel
+        run: |
+          python3 - <<'PY'
+          import glob, zipfile
+          (wheel,) = glob.glob("dist/*.whl")
+          with zipfile.ZipFile(wheel) as z:
+              assert z.testzip() is None, "corrupt member in the wheel"
+              lib = [n for n in z.namelist() if "libexpressir" in n]
+              assert lib == ["expressir/lib/libexpressir.so"], lib
+              assert len(z.read(lib[0])) > 1_000_000, "the cdylib is truncated"
+          print("wheel verified:", wheel)
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.os }}
+          name: wheel-linux
           path: dist/*.whl
 
   publish:
@@ -62,6 +79,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: wheel-linux
           merge-multiple: true
           path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
