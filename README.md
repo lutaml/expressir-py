@@ -21,9 +21,14 @@ verdict = expressir.validate_population(["E"], population_source)
 ```sh
 git clone --recurse-submodules https://github.com/lutaml/expressir-python
 cd expressir-python
-(cd expressir-rs && cargo build --release)
-EXPRESSIR_CDYLIB=$PWD/expressir-rs/target/release/libexpressir_rs.dylib \
-  python3 -m pip install -e . pytest && python3 -m pytest tests -q
+# --features pyo3 also builds expressir._native, the PyO3 module over the
+# same expr_* entry points (the wheel ships it as _native.abi3.so).
+(cd expressir-rs && cargo build --release --features pyo3)
+cp expressir-rs/target/release/libexpressir.dylib src/expressir/_native.abi3.so
+python3 -m pip install -e . pytest && python3 -m pytest tests -q   # pyo3
+rm src/expressir/_native.abi3.so
+EXPRESSIR_CDYLIB=$PWD/expressir-rs/target/release/libexpressir.dylib \
+  python3 -m pytest tests -q                                       # ctypes
 ```
 
 ## Architecture
