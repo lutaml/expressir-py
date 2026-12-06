@@ -33,9 +33,14 @@ def _candidate_paths() -> list[str]:
     env = os.environ.get("EXPRESSIR_CDYLIB")
     if env:
         candidates.append(env)
-    packaged = Path(__file__).resolve().parent / "lib"
+    here = Path(__file__).resolve().parent
+    packaged = here / "lib"
     for name in _LIB_NAMES:
         candidates.append(str(packaged / name))
+    # The platform wheels ship one cdylib as the PyO3 extension; it
+    # exports the same expr_* entry points, so the ctypes path loads it.
+    for name in ("_native.abi3.so", "_native.pyd"):
+        candidates.append(str(here / name))
     for name in _LIB_NAMES:
         candidates.append(name)  # system loader search
     return candidates

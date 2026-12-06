@@ -5,7 +5,8 @@ remark attach, format, check, and the ISO 10303-21 population — the
 same engine the ruby, rust, wasm, and TypeScript runtimes use.
 """
 
-from ._ffi import ExpressirError, ParseFailed, engine_version, load
+from ._engine import BACKEND, engine_version
+from ._ffi import ExpressirError, ParseFailed, load
 from .api import (
     attach_remarks,
     check,
@@ -26,6 +27,7 @@ except PackageNotFoundError:  # running from a source checkout
     __version__ = "0.0.0.dev0"
 
 __all__ = [
+    "BACKEND",
     "ExpressirError",
     "ParseFailed",
     "attach_remarks",

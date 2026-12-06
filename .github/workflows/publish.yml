@@ -17,14 +17,24 @@ permissions:
 
 jobs:
   build:
-    # ONE build: the wheel is tagged py3-none-any and carries ONE vendored
-    # cdylib, so two OS builds produce the same file name — and the
-    # publish job's merge-multiple download then writes the second over
-    # the first. That is how 2.5.7 reached PyPI as a hybrid (the ubuntu
-    # zip's directory, the macOS wheel's bytes over the member data):
-    # uninstallable. Platform-tagged wheels are the real fix (issue);
-    # until then the published artifact is the Linux build, as 2.5.2 was.
-    runs-on: ubuntu-22.04
+    # One wheel per platform, each with a DIFFERENT file name: the
+    # extension is abi3 (one build serves cp39+) but the cdylib is
+    # platform-specific, so the wheel is tagged for the platform it was
+    # built on. (2.5.7 shipped two OS builds under one py3-none-any name
+    # and the merged download overwrote one with the other — a corrupt
+    # hybrid; #7/#8.) The supported platform set is the owner's call; the
+    # two below are the ones the gem's own native lane ships most.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform-tag: manylinux_2_35_x86_64
+            library: libexpressir.so
+          - os: macos-14
+            platform-tag: macosx_11_0_arm64
+            library: libexpressir.dylib
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,13 +43,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build the cdylib
-        run: cargo build --release
+      # One cdylib carries both bindings: the expr_* C ABI and the PyO3
+      # module. It ships as the package's _native.abi3.so; the ctypes
+      # fallback loads the same file.
+      - name: Build the engine (C ABI + Python module)
+        run: cargo build --release --features pyo3
         working-directory: expressir-rs
-      - name: Vendor the cdylib into the package
-        run: |
-          mkdir -p src/expressir/lib
-          cp expressir-rs/target/release/libexpressir.so src/expressir/lib/
+      - name: Vendor the extension into the package
+        run: cp expressir-rs/target/release/${{ matrix.library }} src/expressir/_native.abi3.so
       - name: Stamp the requested version
         run: |
           python3 - <<'PY'
@@ -52,9 +63,15 @@ jobs:
           pyproject.write_text(text)
           PY
       - name: Build the wheel
-        run: python3 -m pip install build && python3 -m build --wheel
-      # Every member must inflate: the 2.5.7 wheel reached PyPI with a
-      # cdylib whose deflate stream was overwritten (see the build job).
+        run: python3 -m pip install build wheel && python3 -m build --wheel
+      - name: Tag the wheel for this platform
+        # `wheel tags` writes the retagged file beside the original.
+        run: |
+          python3 -m wheel tags --python-tag cp39 --abi-tag abi3 --platform-tag ${{ matrix.platform-tag }} dist/*.whl
+          rm -f dist/*-py3-none-any.whl
+      # Every member must inflate and the extension must import: the 2.5.7
+      # wheel reached PyPI with a cdylib whose deflate stream was
+      # overwritten (see the build job).
       - name: Verify the wheel
         run: |
           python3 - <<'PY'
@@ -62,24 +79,73 @@ jobs:
           (wheel,) = glob.glob("dist/*.whl")
           with zipfile.ZipFile(wheel) as z:
               assert z.testzip() is None, "corrupt member in the wheel"
-              lib = [n for n in z.namelist() if "libexpressir" in n]
-              assert lib == ["expressir/lib/libexpressir.so"], lib
-              assert len(z.read(lib[0])) > 1_000_000, "the cdylib is truncated"
+              ext = [n for n in z.namelist() if n.endswith("_native.abi3.so")]
+              assert ext == ["expressir/_native.abi3.so"], ext
+              assert len(z.read(ext[0])) > 1_000_000, "the extension is truncated"
           print("wheel verified:", wheel)
+          PY
+          PYTHONPATH=src python3 -c "import expressir; assert expressir.BACKEND == 'pyo3', expressir.BACKEND; print('native engine', expressir.engine_version())"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.platform-tag }}
+          path: dist/*.whl
+
+  build-pure:
+    # The pure wheel (py3-none-any, no extension) keeps the package
+    # installable on every platform the native wheels do not cover:
+    # pip takes the platform wheel when one matches, this one otherwise,
+    # and the ctypes path (EXPRESSIR_CDYLIB or a source build) drives
+    # the engine there.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Stamp the requested version
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          pyproject = pathlib.Path("pyproject.toml")
+          text = pyproject.read_text()
+          version = "${{ github.event.inputs.version }}"
+          text, count = re.subn(r'^version = ".*"$', f'version = "{version}"', text, count=1, flags=re.M)
+          assert count == 1, "version line not found"
+          pyproject.write_text(text)
+          PY
+      - name: Build the pure wheel
+        run: python3 -m pip install build && python3 -m build --wheel
+      - name: Verify the pure wheel
+        run: |
+          python3 - <<'PY'
+          import glob, zipfile
+          (wheel,) = glob.glob("dist/*.whl")
+          assert wheel.endswith("-py3-none-any.whl"), wheel
+          with zipfile.ZipFile(wheel) as z:
+              assert z.testzip() is None, "corrupt member in the wheel"
+              assert not [n for n in z.namelist() if n.endswith(".so")], "an extension in the pure wheel"
+          print("pure wheel verified:", wheel)
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-linux
+          name: wheel-pure
           path: dist/*.whl
 
   publish:
-    needs: build
+    needs: [build, build-pure]
     runs-on: ubuntu-22.04
     environment: pypi
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: wheel-linux
+          pattern: wheel-*
           merge-multiple: true
           path: dist
+      # Distinct platform tags, hence distinct file names: nothing can
+      # overwrite anything in dist/ (2.5.7 was a merged same-name pair).
+      - name: Check the wheels are distinct
+        run: |
+          ls -la dist
+          test "$(ls dist/*.whl | wc -l)" -eq 3
+          test -z "$(ls dist/*.whl | xargs -n1 basename | sort | uniq -d)"
       - uses: pypa/gh-action-pypi-publish@release/v1

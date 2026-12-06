@@ -24,12 +24,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Build the C-ABI cdylib
-        run: cargo build --release
+      # One cdylib carries both bindings: the expr_* C ABI and the
+      # PyO3 module (expressir._native). The suite runs on each.
+      - name: Build the engine (C ABI + Python module)
+        run: cargo build --release --features pyo3
         working-directory: expressir-rs
       - name: Install
         run: python3 -m pip install -e . pytest
-      - name: Test
-        run: python3 -m pytest tests -q
+      - name: Test (the native PyO3 module)
+        run: |
+          cp expressir-rs/target/release/libexpressir${{ matrix.os == 'macos-15' && '.dylib' || '.so' }} src/expressir/_native.abi3.so
+          python3 -c "import expressir; assert expressir.BACKEND == 'pyo3', expressir.BACKEND"
+          python3 -m pytest tests -q
+      - name: Test (ctypes over the C ABI)
+        run: |
+          rm src/expressir/_native.abi3.so
+          python3 -c "import expressir; assert expressir.BACKEND == 'ctypes', expressir.BACKEND"
+          python3 -m pytest tests -q
         env:
           EXPRESSIR_CDYLIB: ${{ github.workspace }}/expressir-rs/target/release/libexpressir${{ matrix.os == 'macos-15' && '.dylib' || '.so' }}

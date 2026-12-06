@@ -11,7 +11,9 @@ import pathlib
 import pytest
 
 import expressir
-from expressir._ffi import ExpressirError, load
+from expressir import BACKEND
+from expressir._engine import available
+from expressir._ffi import ExpressirError
 
 SCHEMA = (
     "SCHEMA demo;\n"
@@ -27,22 +29,19 @@ POPULATION = (
 )
 
 
-def _cdylib_available() -> bool:
-    try:
-        load()
-        return True
-    except ExpressirError:
-        return False
-
-
 pytestmark = pytest.mark.skipif(
-    not _cdylib_available(),
-    reason="libexpressir_rs not built (cargo build --release in expressir-rs; EXPRESSIR_CDYLIB)",
+    not available(),
+    reason="no engine: build the native module (cargo build --release "
+    "--features pyo3 in expressir-rs) or the cdylib (EXPRESSIR_CDYLIB)",
 )
 
 
 def test_engine_version_is_reported():
     assert expressir.engine_version()
+
+
+def test_engine_backend_is_one_of_the_two_paths():
+    assert BACKEND in ("pyo3", "ctypes")
 
 
 def test_parse_schema_returns_the_model_wire():
