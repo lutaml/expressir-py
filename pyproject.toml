@@ -27,3 +27,13 @@ expressir = ["lib/*.so", "lib/*.dylib", "lib/*.dll", "*.abi3.so", "*.pyd", "asse
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# Native wheels are built by maturin (publish.yml): the PyO3 module lives
+# in the expressir-rs submodule crate. The setuptools backend above stays
+# for the pure py3-none-any wheel and the editable CI install.
+[tool.maturin]
+manifest-path = "expressir-rs/Cargo.toml"
+python-source = "src"
+module-name = "expressir._native"
+features = ["pyo3"]
+bindings = "pyo3"
