@@ -188,8 +188,11 @@ jobs:
                   continue
               with zipfile.ZipFile(os.path.join("dist", w)) as z:
                   assert z.testzip() is None, f"{w}: corrupt member"
-                  ext = [n for n in z.namelist() if n.endswith("_native.abi3.so")]
-                  assert ext == ["expressir/_native.abi3.so"], f"{w}: {ext}"
+                  # Unix: abi3 suffix (.abi3.so); Windows: .pyd.
+                  ext = [n for n in z.namelist()
+                         if n.startswith("expressir/_native.")
+                         and n.endswith((".so", ".pyd"))]
+                  assert len(ext) == 1, f"{w}: {ext}"
                   assert len(z.read(ext[0])) > 1_000_000, f"{w}: extension truncated"
           print(f"matrix OK: {len(wheels)} wheels (14 native + pure)")
           PY
