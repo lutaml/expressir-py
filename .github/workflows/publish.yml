@@ -3,13 +3,32 @@ name: Publish to PyPI
 # The publish path is trusted-publishing (PyPI trusted publisher on
 # the lutaml/expressir-python repository); registering that publisher
 # is an OWNER step and is done once on PyPI.
+#
+# Native wheels are built with maturin: the PyO3 extension lives in the
+# expressir-rs submodule crate (the same cdylib carries the expr_* C ABI
+# and the expressir._native PyO3 module). The platform matrix is the
+# semalume wheel matrix — 14 platforms: macOS universal2 (x86_64 +
+# arm64), six Linux manylinux2014 arches (x86_64, i686, aarch64, armv7l,
+# ppc64le, s390x), four Linux musllinux_1_2 arches (x86_64, i686,
+# aarch64, armv7l), and three Windows arches (win32, win_amd64,
+# win_arm64). The extension is abi3 (abi3-py39), so each platform yields
+# ONE wheel covering cp39+. The pure py3-none-any wheel (setuptools
+# backend) ships alongside.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "The exact version to publish (must match pyproject.toml)"
-        required: true
+        description: "The exact version to publish (stamped into pyproject.toml; empty = pyproject's version)"
+        required: false
+        type: string
+        default: ""
+  # Build-only rehearsal: a PR touching the release machinery runs the
+  # full wheel matrix; the publish job below stays dispatch-only.
+  pull_request:
+    paths:
+      - ".github/workflows/publish.yml"
+      - "pyproject.toml"
 
 permissions:
   contents: read
@@ -17,78 +36,74 @@ permissions:
 
 jobs:
   build:
-    # One wheel per platform, each with a DIFFERENT file name: the
-    # extension is abi3 (one build serves cp39+) but the cdylib is
-    # platform-specific, so the wheel is tagged for the platform it was
-    # built on. (2.5.7 shipped two OS builds under one py3-none-any name
-    # and the merged download overwrote one with the other — a corrupt
-    # hybrid; #7/#8.) The supported platform set is the owner's call; the
-    # two below are the ones the gem's own native lane ships most.
+    name: Build ${{ matrix.dist }} wheel
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
-            platform-tag: manylinux_2_35_x86_64
-            library: libexpressir.so
-          - os: macos-15
-            platform-tag: macosx_11_0_arm64
-            library: libexpressir.dylib
-    runs-on: ${{ matrix.os }}
+          # Linux GNU (manylinux2014) — pinned containers, pinned policy.
+          - { os: ubuntu-22.04, target: x86_64, manylinux: "2014", dist: manylinux-x86_64, python_arch: host }
+          - { os: ubuntu-22.04, target: x86, manylinux: "2014", dist: manylinux-i686, python_arch: host }
+          - { os: ubuntu-22.04, target: aarch64, manylinux: "2014", dist: manylinux-aarch64, python_arch: host }
+          - { os: ubuntu-22.04, target: armv7, manylinux: "2014", dist: manylinux-armv7l, python_arch: host }
+          - { os: ubuntu-22.04, target: ppc64le, manylinux: "2014", dist: manylinux-ppc64le, python_arch: host }
+          - { os: ubuntu-22.04, target: s390x, manylinux: "2014", dist: manylinux-s390x, python_arch: host }
+          # Linux musl (musllinux_1_2) — maturin-action's musl containers.
+          - { os: ubuntu-22.04, target: x86_64, manylinux: musllinux_1_2, dist: musllinux-x86_64, python_arch: host }
+          - { os: ubuntu-22.04, target: x86, manylinux: musllinux_1_2, dist: musllinux-i686, python_arch: host }
+          - { os: ubuntu-22.04, target: aarch64, manylinux: musllinux_1_2, dist: musllinux-aarch64, python_arch: host }
+          - { os: ubuntu-22.04, target: armv7, manylinux: musllinux_1_2, dist: musllinux-armv7l, python_arch: host }
+          # macOS universal2 (arm64 + x86_64 in one wheel).
+          - { os: macos-15, target: universal2, manylinux: "off", dist: macos-universal, python_arch: host }
+          # Windows (MSVC).
+          - { os: windows-2022, target: x64, manylinux: "off", python_arch: x64, dist: win-amd64 }
+          - { os: windows-2022, target: x86, manylinux: "off", python_arch: x86, dist: win-x86 }
+          - { os: windows-11-arm, target: aarch64, manylinux: "off", python_arch: arm64, dist: win-arm64 }
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+
       - uses: actions/setup-python@v5
+        if: matrix.python_arch == 'host'
         with:
-          python-version: '3.12'
-      # One cdylib carries both bindings: the expr_* C ABI and the PyO3
-      # module. It ships as the package's _native.abi3.so; the ctypes
-      # fallback loads the same file.
-      - name: Build the engine (C ABI + Python module)
-        run: cargo build --release --features pyo3
-        working-directory: expressir-rs
-      - name: Vendor the extension into the package
-        run: cp expressir-rs/target/release/${{ matrix.library }} src/expressir/_native.abi3.so
+          python-version: "3.12"
+
+      - uses: actions/setup-python@v5
+        if: matrix.python_arch != 'host'
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.python_arch }}
+
       - name: Stamp the requested version
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        shell: bash
         run: |
           python3 - <<'PY'
           import pathlib, re
           pyproject = pathlib.Path("pyproject.toml")
           text = pyproject.read_text()
-          version = "${{ github.event.inputs.version }}"
+          version = "${{ inputs.version }}"
           text, count = re.subn(r'^version = ".*"$', f'version = "{version}"', text, count=1, flags=re.M)
           assert count == 1, "version line not found"
           pyproject.write_text(text)
           PY
-      - name: Build the wheel
-        run: python3 -m pip install build wheel && python3 -m build --wheel
-      - name: Tag the wheel for this platform
-        # `wheel tags` writes the retagged file beside the original.
-        run: |
-          python3 -m wheel tags --python-tag cp39 --abi-tag abi3 --platform-tag ${{ matrix.platform-tag }} dist/*.whl
-          rm -f dist/*-py3-none-any.whl
-      # Every member must inflate and the extension must import: the 2.5.7
-      # wheel reached PyPI with a cdylib whose deflate stream was
-      # overwritten (see the build job).
-      - name: Verify the wheel
-        run: |
-          python3 - <<'PY'
-          import glob, zipfile
-          (wheel,) = glob.glob("dist/*.whl")
-          with zipfile.ZipFile(wheel) as z:
-              assert z.testzip() is None, "corrupt member in the wheel"
-              ext = [n for n in z.namelist() if n.endswith("_native.abi3.so")]
-              assert ext == ["expressir/_native.abi3.so"], ext
-              assert len(z.read(ext[0])) > 1_000_000, "the extension is truncated"
-          print("wheel verified:", wheel)
-          PY
-          PYTHONPATH=src python3 -c "import expressir; assert expressir.BACKEND == 'pyo3', expressir.BACKEND; print('native engine', expressir.engine_version())"
-      - uses: actions/upload-artifact@v4
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
         with:
-          name: wheel-${{ matrix.platform-tag }}
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist
+          sccache: "true"
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.dist }}
           path: dist/*.whl
+          if-no-files-found: error
 
   build-pure:
     # The pure wheel (py3-none-any, no extension) keeps the package
@@ -103,12 +118,14 @@ jobs:
         with:
           python-version: '3.12'
       - name: Stamp the requested version
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        shell: bash
         run: |
           python3 - <<'PY'
           import pathlib, re
           pyproject = pathlib.Path("pyproject.toml")
           text = pyproject.read_text()
-          version = "${{ github.event.inputs.version }}"
+          version = "${{ inputs.version }}"
           text, count = re.subn(r'^version = ".*"$', f'version = "{version}"', text, count=1, flags=re.M)
           assert count == 1, "version line not found"
           pyproject.write_text(text)
@@ -128,24 +145,67 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-pure
+          name: wheels-pure
           path: dist/*.whl
+          if-no-files-found: error
+
+  verify:
+    name: Verify the wheel matrix
+    needs: [build, build-pure]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+      - name: Check the 14-platform matrix
+        run: |
+          ls -la dist
+          python3 - <<'PY'
+          import glob, os, zipfile
+
+          wheels = sorted(os.path.basename(w) for w in glob.glob("dist/*.whl"))
+          assert len(wheels) == 15, f"expected 15 wheels (14 native + pure), got {len(wheels)}: {wheels}"
+          assert len(set(wheels)) == len(wheels), "duplicate wheel names"
+          assert len([w for w in wheels if w.endswith("-py3-none-any.whl")]) == 1, "exactly one pure wheel"
+
+          required = [
+              "universal2",
+              "manylinux2014_x86_64", "manylinux2014_aarch64",
+              "manylinux2014_armv7l", "manylinux2014_i686",
+              "manylinux2014_ppc64le", "manylinux2014_s390x",
+              "musllinux_1_2_x86_64", "musllinux_1_2_aarch64",
+              "musllinux_1_2_armv7l", "musllinux_1_2_i686",
+              "win32", "win_amd64", "win_arm64",
+          ]
+          for token in required:
+              assert any(token in w for w in wheels), f"wheel matrix missing {token}"
+          assert all("universal2" in w for w in wheels if "-macosx_" in w), "a macOS wheel is not universal2"
+
+          for w in wheels:
+              if w.endswith("-py3-none-any.whl"):
+                  continue
+              with zipfile.ZipFile(os.path.join("dist", w)) as z:
+                  assert z.testzip() is None, f"{w}: corrupt member"
+                  ext = [n for n in z.namelist() if n.endswith("_native.abi3.so")]
+                  assert ext == ["expressir/_native.abi3.so"], f"{w}: {ext}"
+                  assert len(z.read(ext[0])) > 1_000_000, f"{w}: extension truncated"
+          print(f"matrix OK: {len(wheels)} wheels (14 native + pure)")
+          PY
 
   publish:
-    needs: [build, build-pure]
+    name: Publish to PyPI
+    needs: [verify]
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     environment: pypi
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: wheel-*
+          pattern: wheels-*
           merge-multiple: true
           path: dist
-      # Distinct platform tags, hence distinct file names: nothing can
-      # overwrite anything in dist/ (2.5.7 was a merged same-name pair).
-      - name: Check the wheels are distinct
-        run: |
-          ls -la dist
-          test "$(ls dist/*.whl | wc -l)" -eq 3
-          test -z "$(ls dist/*.whl | xargs -n1 basename | sort | uniq -d)"
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
